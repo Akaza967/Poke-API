@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   FlatList,
   Image,
+  Modal,
   ScrollView,
   StyleSheet,
   Text,
@@ -16,7 +17,6 @@ type PokemonCard = { id: number; name: string; sprite: string };
 
 type Region = { id: number; name: string };
 
-// Generaciones oficiales de la PokeAPI (1..9)
 const REGIONS: Region[] = [
   { id: 1, name: "Kanto" },
   { id: 2, name: "Johto" },
@@ -29,26 +29,25 @@ const REGIONS: Region[] = [
   { id: 9, name: "Paldea" },
 ];
 
+
 const PAGE_SIZE = 20;
 const PLACEHOLDER =
   "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/0.png";
 
 export default function IndexScreen() {
   const [selectedRegion, setSelectedRegion] = useState<Region>(REGIONS[0]);
-
-  // Lista completa de species (nombres) para la región seleccionada
   const [allSpecies, setAllSpecies] = useState<SpeciesEntry[]>([]);
-  // Tarjetas mostradas (detalles ya fetcheados)
   const [displayed, setDisplayed] = useState<PokemonCard[]>([]);
-  // Estados de UI
   const [loadingInitial, setLoadingInitial] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
 
-  // Búsqueda
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
 
-  // Lista de nombres que realmente se usarán (normal o filtrada por búsqueda)
+  // Modal de detalles
+  const [modalVisible, setModalVisible] = useState(false);
+  const [selectedPokemon, setSelectedPokemon] = useState<any>(null);
+
   const effectiveSpecies = useMemo(() => {
     if (!search) return allSpecies;
     const s = search.trim().toLowerCase();
@@ -58,7 +57,6 @@ export default function IndexScreen() {
   const hasMore = displayed.length < effectiveSpecies.length;
 
   useEffect(() => {
-    // Cuando cambia la región: resetea todo y trae species de la generación
     const fetchRegionSpecies = async () => {
       setLoadingInitial(true);
       setDisplayed([]);
@@ -72,12 +70,23 @@ export default function IndexScreen() {
         );
         const json = await res.json();
 
-        // `pokemon_species` trae nombres de la región
-        // Ordenaremos por id real (al mostrar) pero aquí guardamos el listado base
-        setAllSpecies(json.pokemon_species as SpeciesEntry[]);
+        let speciesList: SpeciesEntry[] = json.pokemon_species;
 
-        // Cargar la primera página de detalles
-        await loadPageDetails(json.pokemon_species as SpeciesEntry[], 1, "");
+        // Ordenar por ID real
+        speciesList.sort((a: SpeciesEntry, b: SpeciesEntry) => {
+          const idA = Number(a.url.split("/").slice(-2, -1)[0]);
+          const idB = Number(b.url.split("/").slice(-2, -1)[0]);
+          return idA - idB;
+        });
+
+        // ✅ Limitar a 20 Pokémon solo en Alola (7) y Paldea (9)
+        if (selectedRegion.id === 7 || selectedRegion.id === 9) {
+          speciesList = speciesList.slice(0, 20);
+        }
+
+        setAllSpecies(speciesList);
+
+        await loadPageDetails(speciesList, 1);
       } catch (e) {
         console.error(e);
       } finally {
@@ -88,13 +97,12 @@ export default function IndexScreen() {
     fetchRegionSpecies();
   }, [selectedRegion]);
 
-  // Cargar más (normal o búsqueda)
   const loadMore = async () => {
     if (loadingMore || !hasMore) return;
     const nextPage = page + 1;
     setLoadingMore(true);
     try {
-      await loadPageDetails(effectiveSpecies, nextPage, search);
+      await loadPageDetails(effectiveSpecies, nextPage);
       setPage(nextPage);
     } catch (e) {
       console.error(e);
@@ -103,18 +111,14 @@ export default function IndexScreen() {
     }
   };
 
-  // Cuando cambia el texto de búsqueda, reseteamos paginación y recargamos primera página
   const onSearchChange = async (text: string) => {
     setSearch(text);
     setPage(1);
     setDisplayed([]);
     setLoadingInitial(true);
     try {
-      await loadPageDetails(
-        text ? filterByText(allSpecies, text) : allSpecies,
-        1,
-        text
-      );
+      const filtered = text ? filterByText(allSpecies, text) : allSpecies;
+      await loadPageDetails(filtered, 1);
     } catch (e) {
       console.error(e);
     } finally {
@@ -122,23 +126,16 @@ export default function IndexScreen() {
     }
   };
 
-  // Helpers
   function filterByText(list: SpeciesEntry[], text: string) {
     const s = text.trim().toLowerCase();
     return list.filter((sp) => sp.name.toLowerCase().includes(s));
-    }
+  }
 
-  async function loadPageDetails(
-    baseList: SpeciesEntry[],
-    pageNumber: number,
-    text: string
-  ) {
-    // Página de species (solo nombres)
+  async function loadPageDetails(baseList: SpeciesEntry[], pageNumber: number) {
     const start = (pageNumber - 1) * PAGE_SIZE;
     const end = Math.min(start + PAGE_SIZE, baseList.length);
     const slice = baseList.slice(start, end);
 
-    // Fetch de detalles por nombre
     const details = await Promise.all(
       slice.map(async (sp) => {
         const r = await fetch(`https://pokeapi.co/api/v2/pokemon/${sp.name}`);
@@ -151,16 +148,51 @@ export default function IndexScreen() {
       })
     );
 
-    // Mantenemos orden por id dentro de lo mostrado
     const updated = pageNumber === 1 ? details : [...displayed, ...details];
     updated.sort((a, b) => a.id - b.id);
     setDisplayed(updated);
   }
 
-  // UI
+  async function openPokemonDetail(name: string) {
+    try {
+      const res = await fetch(`https://pokeapi.co/api/v2/pokemon/${name}`);
+      const data = await res.json();
+
+      const speciesRes = await fetch(data.species.url);
+      const speciesData = await speciesRes.json();
+
+      const encountersRes = await fetch(
+        `https://pokeapi.co/api/v2/pokemon/${name}/encounters`
+      );
+      const encountersData = await encountersRes.json();
+
+      const description =
+        speciesData.flavor_text_entries.find(
+          (f: any) => f.language.name === "es"
+        )?.flavor_text || "Sin descripción disponible.";
+
+      const types = data.types.map((t: any) => t.type.name);
+
+      const locations = encountersData.map(
+        (loc: any) => loc.location_area.name
+      );
+
+      setSelectedPokemon({
+        id: data.id,
+        name: data.name,
+        sprite: data.sprites.front_default,
+        types,
+        description,
+        locations: locations.length > 0 ? locations : ["Desconocido"],
+      });
+      setModalVisible(true);
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
   return (
     <View style={styles.screen}>
-      {/* Header fijo con selector horizontal y búsqueda */}
       <View style={styles.header}>
         <Text style={styles.title}>Pokédex Nacional</Text>
 
@@ -176,11 +208,7 @@ export default function IndexScreen() {
                 styles.regionButton,
                 r.id === selectedRegion.id && styles.regionButtonActive,
               ]}
-              onPress={() => {
-                if (r.id !== selectedRegion.id) {
-                  setSelectedRegion(r);
-                }
-              }}
+              onPress={() => setSelectedRegion(r)}
             >
               <Text
                 style={[
@@ -204,7 +232,6 @@ export default function IndexScreen() {
         />
       </View>
 
-      {/* Lista */}
       {loadingInitial && displayed.length === 0 ? (
         <View style={styles.loadingSplash}>
           <ActivityIndicator size="large" />
@@ -218,12 +245,15 @@ export default function IndexScreen() {
           columnWrapperStyle={{ gap: 8, paddingHorizontal: 8 }}
           contentContainerStyle={{ paddingBottom: 16 }}
           renderItem={({ item }) => (
-            <View style={styles.card}>
+            <TouchableOpacity
+              style={styles.card}
+              onPress={() => openPokemonDetail(item.name)}
+            >
               <Image source={{ uri: item.sprite }} style={styles.image} />
               <Text style={styles.name}>
                 #{item.id} {item.name.toUpperCase()}
               </Text>
-            </View>
+            </TouchableOpacity>
           )}
           ListFooterComponent={
             hasMore ? (
@@ -244,13 +274,49 @@ export default function IndexScreen() {
           }
         />
       )}
+
+      {/* Modal de detalles */}
+      <Modal visible={modalVisible} animationType="slide" transparent>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            {selectedPokemon && (
+              <>
+                <Image
+                  source={{ uri: selectedPokemon.sprite }}
+                  style={{ width: 100, height: 100, alignSelf: "center" }}
+                />
+                <Text style={styles.modalTitle}>
+                  #{selectedPokemon.id} {selectedPokemon.name.toUpperCase()}
+                </Text>
+                <Text style={styles.modalText}>
+                  <Text style={{ fontWeight: "bold" }}>Tipos:</Text>{" "}
+                  {selectedPokemon.types.join(", ")}
+                </Text>
+                <Text style={styles.modalText}>
+                  <Text style={{ fontWeight: "bold" }}>Descripción:</Text>{" "}
+                  {selectedPokemon.description}
+                </Text>
+                <Text style={styles.modalText}>
+                  <Text style={{ fontWeight: "bold" }}>Lugares:</Text>{" "}
+                  {selectedPokemon.locations.join(", ")}
+                </Text>
+                <TouchableOpacity
+                  onPress={() => setModalVisible(false)}
+                  style={styles.closeButton}
+                >
+                  <Text style={{ color: "#fff", fontWeight: "bold" }}>Cerrar</Text>
+                </TouchableOpacity>
+              </>
+            )}
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: "#f2f2f2" },
-
   header: {
     backgroundColor: "#fff",
     paddingTop: 8,
@@ -266,10 +332,7 @@ const styles = StyleSheet.create({
     textAlign: "center",
     marginBottom: 6,
   },
-  regionBar: {
-    paddingVertical: 6,
-    alignItems: "center",
-  },
+  regionBar: { paddingVertical: 6, alignItems: "center" },
   regionButton: {
     backgroundColor: "#eee",
     paddingHorizontal: 14,
@@ -277,16 +340,9 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     marginRight: 8,
   },
-  regionButtonActive: {
-    backgroundColor: "#E3350D",
-  },
-  regionText: {
-    fontSize: 14,
-    color: "#333",
-    fontWeight: "600",
-  },
+  regionButtonActive: { backgroundColor: "#E3350D" },
+  regionText: { fontSize: 14, color: "#333", fontWeight: "600" },
   regionTextActive: { color: "#fff" },
-
   search: {
     marginTop: 8,
     backgroundColor: "#fafafa",
@@ -296,13 +352,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 8,
   },
-
-  loadingSplash: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-
+  loadingSplash: { flex: 1, alignItems: "center", justifyContent: "center" },
   card: {
     flex: 1,
     backgroundColor: "#fff",
@@ -317,7 +367,6 @@ const styles = StyleSheet.create({
   },
   image: { width: 84, height: 84, marginBottom: 6 },
   name: { fontSize: 13, fontWeight: "bold", color: "#333", textAlign: "center" },
-
   loadMoreButton: {
     marginTop: 10,
     marginHorizontal: 16,
@@ -327,4 +376,30 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   loadMoreText: { color: "#fff", fontWeight: "700" },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.5)",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  modalContent: {
+    backgroundColor: "#fff",
+    borderRadius: 16,
+    padding: 20,
+    width: "85%",
+  },
+  modalTitle: {
+    fontSize: 18,
+    fontWeight: "bold",
+    textAlign: "center",
+    marginVertical: 8,
+  },
+  modalText: { fontSize: 14, marginVertical: 4, color: "#333" },
+  closeButton: {
+    marginTop: 12,
+    backgroundColor: "#E3350D",
+    padding: 10,
+    borderRadius: 10,
+    alignItems: "center",
+  },
 });
